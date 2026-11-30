@@ -313,6 +313,9 @@ ArrasSettings::applySettings(const RenderSettings& settings)
                    settings.get<bool>(Tokens->enableOIDN),
                    settings.get<bool>(Tokens->denoiseAlbedoGuiding),
                    settings.get<bool>(Tokens->denoiseNormalGuiding));
+    // the denoise engine (OptiX or OIDN) chosen in the settings
+    setDenoiseEngine(settings.get<bool>(Tokens->enableDenoise),
+                     settings.get<bool>(Tokens->enableOIDN));
 }
 
 }

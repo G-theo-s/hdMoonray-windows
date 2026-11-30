@@ -1,6 +1,7 @@
 // Copyright 2023-2024 DreamWorks Animation LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#include "TextureCache.h"
 #include "ValueConverter.h"
 #include "HdmLog.h"
 
@@ -35,7 +36,7 @@ PTRCAST(Bool, bool);
 PTRCAST(Double, double);
 PTRCAST(Float, float);
 PTRCAST(Int, int);
-PTRCAST(Long, long);
+PTRCAST(Long, int64_t);
 PTRCAST(String, std::string);
 
 PTRCAST(Vec2f, pxr::GfVec2f);
@@ -156,8 +157,8 @@ ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, 
     }
     switch(attribute->getType()) {
     case TYPE_BOOL:
-        if (val.IsHolding<long>()) {
-            sceneObj->set(AttributeKey<Bool>(*attribute), static_cast<bool>(val.UncheckedGet<long>()));
+        if (val.IsHolding<int64_t>()) {
+            sceneObj->set(AttributeKey<Bool>(*attribute), static_cast<bool>(val.UncheckedGet<int64_t>()));
             return;
         }
         if (_setAttributeRef<Bool, bool>(sceneObj, attribute, val)) return;
@@ -170,9 +171,9 @@ ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, 
                 key = &(val.UncheckedGet<pxr::TfToken>().GetString());
             } else if (val.IsHolding<std::string>()) {
                 key = &(val.UncheckedGet<std::string>());
-            } else if (val.IsHolding<long>() || val.IsHolding<int>()) {
-                const int intVal = val.IsHolding<long>() ?
-                                   static_cast<int>(val.UncheckedGet<long>()) :
+            } else if (val.IsHolding<int64_t>() || val.IsHolding<int>()) {
+                const int intVal = val.IsHolding<int64_t>() ?
+                                   static_cast<int>(val.UncheckedGet<int64_t>()) :
                                    val.UncheckedGet<int>();
                 int index = 0;
                 for (auto it = attribute->beginEnumValues(); it != attribute->endEnumValues(); ++it) {
@@ -196,23 +197,23 @@ ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, 
             Logger::error(sceneObj->getName(), '.', attribute->getName(),
                           ": Invalid enum key '", *key, "'");
             return;
-        } else  if (val.IsHolding<long>()) {
-            sceneObj->set(AttributeKey<Int>(*attribute), static_cast<int>(val.UncheckedGet<long>()));
+        } else  if (val.IsHolding<int64_t>()) {
+            sceneObj->set(AttributeKey<Int>(*attribute), static_cast<int>(val.UncheckedGet<int64_t>()));
             return;
         } else {
             if (_setAttributeRef<Int, int>(sceneObj, attribute, val)) return;
         }
         break;
     case TYPE_LONG:
-        if (_setAttributeRef<Long, long>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Long, int64_t>(sceneObj, attribute, val)) return;
         break;
     case TYPE_FLOAT:
         if (val.IsHolding<int>()) {
             const float floatVal = static_cast<float>(val.UncheckedGet<int>());
             sceneObj->set(AttributeKey<Float>(*attribute), floatVal);
             return;
-        } else if (val.IsHolding<long>()) {
-            const float floatVal = static_cast<float>(val.UncheckedGet<long>());
+        } else if (val.IsHolding<int64_t>()) {
+            const float floatVal = static_cast<float>(val.UncheckedGet<int64_t>());
             sceneObj->set(AttributeKey<Float>(*attribute), floatVal);
             return;
         } else {
@@ -230,7 +231,13 @@ ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, 
         if (attribute->isFilename() &&
             val.IsHolding<pxr::SdfAssetPath>()) {
             const pxr::SdfAssetPath& assetPath = val.UncheckedGet<pxr::SdfAssetPath>();
-            _set(sceneObj, attribute, assetPath.GetResolvedPath());
+            // Moonray only samples tiled + MIP-mapped textures: plain images go through the .tx cache
+            const std::string& resolved = assetPath.GetResolvedPath();
+            _set(sceneObj, attribute, TextureCache::renderablePath(resolved.empty() ? assetPath.GetAssetPath() : resolved));
+            return;
+        }
+        if (attribute->isFilename() && val.IsHolding<std::string>()) {
+            _set(sceneObj, attribute, TextureCache::renderablePath(val.UncheckedGet<std::string>()));
             return;
         }
         if (_setAttributeRef<String, std::string>(sceneObj, attribute, val)) return;
@@ -285,7 +292,7 @@ ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, 
         if (_setAttribute<IntVector, pxr::VtArray<int>>(sceneObj, attribute, val)) return;
         break;
     case TYPE_LONG_VECTOR:
-        if (_setAttribute<LongVector, pxr::VtArray<long>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<LongVector, pxr::VtArray<int64_t>>(sceneObj, attribute, val)) return;
         break;
     case TYPE_FLOAT_VECTOR:
         if (_setAttribute<FloatVector, pxr::VtArray<float>>(sceneObj, attribute, val)) return;
@@ -356,7 +363,7 @@ void _setUnit(SceneObject* sceneObj, const Attribute* attr)
      case TYPE_BOOL:   _set(sceneObj, attr, true); break;
      case TYPE_INT:    _set(sceneObj, attr, 1); break;
      case TYPE_STRING: _set(sceneObj, attr, String("")); break;
-     case TYPE_LONG:   _set(sceneObj, attr, (long)1); break;
+     case TYPE_LONG:   _set(sceneObj, attr, (int64_t)1); break;
      case TYPE_FLOAT:  _set(sceneObj, attr, 1.0f); break;
      case TYPE_DOUBLE: _set(sceneObj, attr, 1.0);  break;
      case TYPE_RGB:    _set(sceneObj, attr, Rgb(1,1,1)); break;

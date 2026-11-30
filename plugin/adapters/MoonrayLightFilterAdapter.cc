@@ -8,6 +8,13 @@
 #include <pxr/usdImaging/usdImaging/delegate.h>
 #include <pxr/usdImaging/usdImaging/indexProxy.h>
 #include <pxr/usdImaging/usdImaging/dataSourceMaterial.h>
+#if defined(_WIN32) && PXR_VERSION < 2605
+// USD < 26.05 does not export UsdImagingDataSourceMaterial on Windows (Houdini 21): private copy
+#include "compat/usdImagingDataSourceMaterial2505.h"
+#define MOONRAY_DATA_SOURCE_MATERIAL HdMoonrayUsdImagingDataSourceMaterial
+#else
+#define MOONRAY_DATA_SOURCE_MATERIAL UsdImagingDataSourceMaterial
+#endif
 #include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include "pxr/imaging/hd/retainedDataSource.h"
 
@@ -67,7 +74,7 @@ MoonrayLightFilterAdapter::GetImagingSubprimData(
     return HdOverlayContainerDataSource::New(
         HdRetainedContainerDataSource::New(
             HdPrimTypeTokens->material,
-            UsdImagingDataSourceMaterial::New(
+            MOONRAY_DATA_SOURCE_MATERIAL::New(
                 prim,
                 stageGlobals,
                 HdMaterialTerminalTokens->lightFilter)

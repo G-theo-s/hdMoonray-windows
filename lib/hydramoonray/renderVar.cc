@@ -1,6 +1,8 @@
 // Copyright 2023-2026 DreamWorks Animation LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#include <cctype>
+#include <filesystem>
 #include "renderVar.h"
 #include "renderDelegate.h"
 #include "ValueConverter.h"
@@ -155,12 +157,25 @@ HdMoonray_RenderVar::setAov(const HdRenderPassAovBinding& aovBinding,
 
     // Given these values, we can determine the HdFormat to use for this AOV.
     HdFormat targetFormat = getFormatForAov(sourceName, sourceType, dataType);
-    VtDictionary aovSettings(aovBinding.aovSettings.begin(), aovBinding.aovSettings.end());
+    // filled entry by entry, not with the iterator-range constructor: that inline template calls a
+    // VtDictionary helper the USD DLL does not export on Windows
+    VtDictionary aovSettings;
+    for (const auto& setting : aovBinding.aovSettings) {
+        aovSettings[setting.first.GetString()] = setting.second;
+    }
     
     // We don't want moonray to write the var to file in an interactive render, 
     // so in theory we specify the fileName as ""
     // per MOONRAY-5301 this will cause a crash, so use a dummy file for now.
-    const std::string fileName = "/tmp/scene.exr";
+    // One dummy file per output, as outputs sharing a file conflict on their channels. It is in the OS
+    // temp folder; nothing is written to it in an interactive render.
+    std::string safeName = sourceName.GetString();
+    for (char& c : safeName) {
+        if (!std::isalnum(static_cast<unsigned char>(c))) c = '_';
+    }
+    std::error_code tmpErr;
+    const std::string fileName = (std::filesystem::temp_directory_path(tmpErr) /
+                                  ("hdmoonray_interactive_" + safeName + ".exr")).generic_string();
 
     // build the RenderOutput and any extra outputs for this AOV
     buildOutputs(sourceName, sourceType, targetFormat, aovSettings, fileName, renderDelegate);
@@ -208,7 +223,12 @@ HdMoonray_RenderVar::buildOutputs(const TfToken& sourceName,
 
     // fill in the RenderOutput settings based on the AOV name
     // this is a default that can be overridden by the aovSettings dictionary
-    if (sourceType == HdAovTokens->primvars || 
+    // sourceType arrives in two spellings: the Hydra AOV-name prefix ("lpe:", "primvars:", "shader:" -
+    // HdAovTokens) and the UsdRender RenderVar token ("lpe", "primvar", "raw" - a Houdini Render Var
+    // LOP).
+    static const TfToken primvarSingular("primvar");
+    if (sourceType == HdAovTokens->primvars || sourceType == HdMoonrayTokens->primvars ||
+        sourceType == primvarSingular ||
         sourceType == HdMoonrayTokens->raw || 
         sourceType.IsEmpty()) {
 
@@ -238,6 +258,17 @@ HdMoonray_RenderVar::buildOutputs(const TfToken& sourceName,
             // cryptomatte requires a primvar output as well as the main cryptomatte output
             std::string deepIdName = renderDelegate->options().getDeepIdAttrName();
             if (deepIdName.empty()) deepIdName = "cryptoId";
+            // Moonray's cryptomatte buffer requires exactly one deep id channel (the scene variable
+            // deep_id_attribute_names; empty by default -> assertion, the render process dies).
+            {
+                scene_rdl2::rdl2::SceneVariables& sv = renderDelegate->acquireSceneContext().getSceneVariables();
+                if (sv.get(scene_rdl2::rdl2::SceneVariables::sDeepIDAttributeNames).empty()) {
+                    UpdateGuard guard(sv);
+                    sv.set(scene_rdl2::rdl2::SceneVariables::sDeepIDAttributeNames,
+                           scene_rdl2::rdl2::StringVector{deepIdName});
+                }
+                renderDelegate->options().setDeepIdAttrName(deepIdName);
+            }
             MoonrayOutput dummyOutput = renderDelegate->scene().createRenderOutput("/_outputs/cryptomatte_primvar");
             dummyOutput.setAsPrimvar(deepIdName, HdFormatFloat32);
 
@@ -262,11 +293,11 @@ HdMoonray_RenderVar::buildOutputs(const TfToken& sourceName,
             mOutput.setAsPrimvar(sourceName.GetString(), targetFormat);
         }
 
-    } else if (sourceType == HdAovTokens->lpe) {
+    } else if (sourceType == HdAovTokens->lpe || sourceType == HdMoonrayTokens->lpe) {
 
         mOutput.setAsLpe(sourceName.GetString());
 
-    } else if (sourceType == HdAovTokens->shader) {
+    } else if (sourceType == HdAovTokens->shader || sourceType == HdMoonrayTokens->shader) {
         
         mOutput.setAsShader(sourceName.GetString());
     }

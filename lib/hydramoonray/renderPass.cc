@@ -295,9 +295,30 @@ HdMoonray_RenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState
                 GetRenderIndex()->GetBprim(HdPrimTypeTokens->renderSettings, rsp));
         }
     }
-    if (rsprim) {
+    if (!rsprim) {
+        // Houdini 21's husk (USD 25.05) does not set the scene globals' active render settings prim; it
+        // passes the prim's path as the "usdSettingsPrim" render setting instead (Houdini 22 does both)
+        static const TfToken usdSettingsPrim("usdSettingsPrim");
+        const VtValue v = mRenderDelegate.GetRenderSetting(usdSettingsPrim);
+        if (v.IsHolding<std::string>() && !v.UncheckedGet<std::string>().empty()) {
+            rsprim = dynamic_cast<HdMoonray_RenderSettings*>(GetRenderIndex()->GetBprim(
+                HdPrimTypeTokens->renderSettings, SdfPath(v.UncheckedGet<std::string>())));
+        }
+    }
+    // The product path (Moonray writes the product files itself) is for hosts that leave output to the
+    // delegate. A host that binds AOV buffers to the pass (Houdini: viewport and husk, one buffer per
+    // RenderVar) reads and writes the images itself, so Moonray renders into those buffers - otherwise
+    // husk writes empty images. A RenderSettings prim without products (a plain Render Settings LOP)
+    // also renders through the AOV bindings: the product path would render nothing.
+    const bool hostReadsAovs = renderPassState && !renderPassState->GetAovBindings().empty();
+    if (rsprim && !hostReadsAovs && !rsprim->GetRenderProducts().empty()) {
         execFromRenderSettingsPrim(rsprim);
     } else {
+        if (rsprim) {
+            // the active RenderSettings prim's settings (the Moonray tab of a Render Settings LOP) apply to
+            // this pass too; SetRenderSetting only bumps the version when a value changes, so no re-render
+            mRenderDelegate.setRenderSettings(rsprim->GetNamespacedSettings());
+        }
         execFromRenderPassState(renderPassState, renderTags, sceneIndex);
     }
 }

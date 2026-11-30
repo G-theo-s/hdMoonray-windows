@@ -29,7 +29,7 @@ mipmapCache = {}
 convertedNames = {}
 
 def isMipMappedAndTiled(filename):
-    command = "iinfo -v {}".format(filename)
+    command = 'iinfo -v "{}"'.format(filename)  # quoted: paths with spaces (common on Windows)
     proc = subprocess.Popen(command, shell=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     (output, err) = proc.communicate()

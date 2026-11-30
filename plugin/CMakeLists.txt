@@ -4,7 +4,9 @@
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/plugInfo.json
         DESTINATION plugin/pxr)
 
-add_subdirectory(hd_moonray)
+if (HDMOONRAY_BUILD_ARRAS)
+    add_subdirectory(hd_moonray)
+endif()
 add_subdirectory(hd_moonray_debug)
 add_subdirectory(houdini)
 add_subdirectory(adapters)

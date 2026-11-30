@@ -76,7 +76,7 @@ install(TARGETS ${component}
         DESTINATION plugin
         NAMELINK_SKIP
     RUNTIME
-        DESTINATION ${CMAKE_INSTALL_BINDIR}
+        DESTINATION plugin  # Windows: the plugin DLL sits where plugInfo.json's LibraryPath points
     ARCHIVE
         DESTINATION ${CMAKE_INSTALL_LIBDIR}
     PUBLIC_HEADER

@@ -64,6 +64,11 @@ public:
     pxr::TfToken GetMaterialNetworkSelector() const override
         { static pxr::TfToken tt("moonray"); return tt; }
 
+    // "moonray" networks first, then MaterialX ("mtlx") ones - translated in shader_utils.cc - so assets
+    // shipped with MaterialX materials (vendor kits, Karma-authored...) render with their own look.
+    pxr::TfTokenVector GetMaterialRenderContexts() const override
+        { return {pxr::TfToken("moonray"), pxr::TfToken("mtlx")}; }
+
     pxr::HdAovDescriptor GetDefaultAovDescriptor(pxr::TfToken const& name) const override;
 
     pxr::VtDictionary GetRenderStats() const override;

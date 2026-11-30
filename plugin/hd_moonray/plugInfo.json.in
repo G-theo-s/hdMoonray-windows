@@ -12,7 +12,7 @@
                     },
                     "MoonraySceneIndexPlugin" : {
                         "bases": ["HdSceneIndexPlugin"],
-                        "loadWithRenderer": [ "Moonray" ],
+                        "loadWithRenderer": [ "Moonray", "Moonray (debug)" ],
                         "priority": 0,
                         "displayName": "Scene Indexes for Moonray"
                     }

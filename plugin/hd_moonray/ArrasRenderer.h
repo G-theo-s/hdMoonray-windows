@@ -110,6 +110,10 @@ private:
     mcrt_dataio::ClientReceiverFb::DenoiseMode mCurrentDenoiseMode;
     mcrt_dataio::ClientReceiverFb::DenoiseEngine mCurrentDenoiseEngine;
 
+    // last denoiser error reported (the receiver falls back to the noisy beauty silently; report each
+    // distinct error once instead of on every resolve)
+    std::string mLastDenoiseError;
+
 };
 
 }

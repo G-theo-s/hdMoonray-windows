@@ -1,7 +1,7 @@
 {
     "HdMoonrayRendererPlugin" : {
         "valid" : true,
-        "menulabel" : "Moonray",
+        "menulabel" : "MoonRay (Arras)",
         "needsselection" : true,
         "depthstyle": "linear",
         "defaultpurposes" : [ "render" ],
@@ -9,7 +9,7 @@
     },
     "HdMoonrayRendererDebugPlugin" : {
         "valid" : true,
-        "menulabel" : "Moonray (Debug)",
+        "menulabel" : "MoonRay",
         "needsselection" : true,
         "depthstyle": "linear",
         "defaultpurposes" : [ "render" ],

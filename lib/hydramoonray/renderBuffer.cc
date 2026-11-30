@@ -44,6 +44,7 @@ HdMoonray_RenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format, boo
     }
 
     mFormat = format;
+    mAllocatedFormat = format;
 
     PixelSize request;
     switch (format) {
@@ -118,6 +119,26 @@ HdMoonray_RenderBuffer::Resolve()
     }
 
     hdmLogRenderBuffer("Resolve", GetId());
+
+    // RGB from Moonray into a buffer Hydra allocated as RGBA (husk's default beauty is an lpe color3f
+    // var): expand to RGBA with alpha 1 so the buffer keeps the format it was allocated with.
+    if (mPixelData.mChannels == 3 && mAllocatedFormat == HdFormatFloat32Vec4) {
+        const size_t count = size_t(mPixelData.mWidth) * mPixelData.mHeight;
+        mExpanded.resize(count * 4);
+        const float* in = reinterpret_cast<const float*>(mPixelData.mData);
+        float* out = mExpanded.data();
+        WorkParallelForN(count, [in, out](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                out[4 * i + 0] = in[3 * i + 0];
+                out[4 * i + 1] = in[3 * i + 1];
+                out[4 * i + 2] = in[3 * i + 2];
+                out[4 * i + 3] = 1.0f;
+            }
+        });
+        mPixelData.mData = mExpanded.data();
+        mPixelData.mChannels = 4;
+    }
+
     switch (mPixelData.mChannels) {
     case 1:
         if (mRenderVar.isOpenGLDepth()) {
@@ -258,6 +279,7 @@ HdMoonray_RenderBuffer::_Deallocate()
         mPixelData.vec.clear();
         mPixelData.vpb.cleanUp();
         intBuffer.clear();
+        mExpanded.clear();
         mPixelData.mData = nullptr;
     }
     hdmLogRenderBuffer("End_Deallocate", GetId());

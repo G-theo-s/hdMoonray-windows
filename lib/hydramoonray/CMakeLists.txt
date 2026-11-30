@@ -40,6 +40,7 @@ target_sources(${component}
         shader_utils.cc
         tokens.cc
         ValueConverter.cc
+        TextureCache.cc
         volume.cc
 )
 
@@ -96,6 +97,7 @@ target_link_libraries(${component}
         SceneRdl2::render_logging
         SceneRdl2::scene_rdl2
         TBB::tbb
+        OpenImageIO::OpenImageIO   # TextureCache (maketx)
         hd hdsi  # pxr imaging
         usdImaging
         Python::Module

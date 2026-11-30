@@ -23,7 +23,9 @@
 #include <pxr/imaging/hd/meshUtil.h>
 #include <pxr/imaging/pxOsd/tokens.h>
 
+#include <cstdlib>
 #include <iostream>
+#include <string>
 
 using namespace pxr;
 
@@ -224,7 +226,16 @@ HdMoonray_Mesh::syncSubdivScheme(const HdMeshTopology& topology,
     }
 
     if (not isPrimvarUsed(adaptiveErrorToken)) {
-        float adaptive_error = topology.IsEnabledAdaptive() ? 1.0f : 0.0f;
+        // On by default: screen-space adaptive tessellation (~1 pixel per micro-polygon from the dicing /
+        // render camera), mesh_resolution above then only the upper bound, so memory follows the image size.
+        // Upstream's default (HDMOONRAY_ADAPTIVE_TESSELLATION=0): adaptive only when the topology asks for it,
+        // else uniform tessellation at 1 << refineLevel, which dices every face that many times (256 x 256
+        // at husk's "veryhigh" complexity).
+        static const bool adaptiveByDefault = [] {
+            const char* v = std::getenv("HDMOONRAY_ADAPTIVE_TESSELLATION");
+            return !(v && std::string(v) == "0");
+        }();
+        float adaptive_error = (adaptiveByDefault || topology.IsEnabledAdaptive()) ? 1.0f : 0.0f;
         mGeometry.set(rdlAttrAdaptiveError, adaptive_error);
     }
 
@@ -260,24 +271,36 @@ HdMoonray_Mesh::syncSubdivTags(const PxOsdSubdivTags& tags)
 
     VtIntArray vi = tags.GetCreaseIndices();
     if (not vi.empty()) {
-        // Hydra has connected strings of edges. Convert to RdlMesh individual edges
-        VtIntArray lengths(tags.GetCreaseLengths());
-        const size_t edges = vi.size() - lengths.size();
-        VtFloatArray vf = tags.GetCreaseWeights();
-        bool weightPerEdge = vf.size() >= edges;
-        VtIntArray result(2 * edges);
-        VtFloatArray weights(edges);
-        size_t i = 0; // index into crease indices
-        size_t edge = 0; // index into result
-        for (size_t crease = 0; crease < lengths.size(); ++crease) {
-            int n = lengths[crease];
-            for (int k = 0; k + 1 < n; k++) {
-                result[2*edge] = vi[i];
-                result[2*edge + 1] = vi[i + 1];
-                weights[edge] = weightPerEdge ? vf[edge] : vf[crease];
-                ++i; ++edge;
+        // Hydra has connected strings of edges. Convert to RdlMesh individual edges.
+        // The lengths must add up to the number of indices; when they ask for more (malformed
+        // data), the creases are cut where the index list ends.
+        const VtIntArray lengths(tags.GetCreaseLengths());
+        const VtFloatArray vf = tags.GetCreaseWeights();
+        size_t lengthsTotal = 0;
+        size_t expectedEdges = 0;
+        for (int n : lengths) {
+            lengthsTotal += n > 0 ? size_t(n) : 0;
+            expectedEdges += n > 1 ? size_t(n - 1) : 0;
+        }
+        if (lengthsTotal != vi.size()) {
+            Logger::warn("Mesh ", GetId(), ": creaseLengths add up to ", lengthsTotal, " points but ",
+                         vi.size(), " creaseIndices are authored; creases are cut to the indices");
+        }
+        const bool weightPerEdge = vf.size() >= expectedEdges;
+        VtIntArray result;
+        VtFloatArray weights;
+        result.reserve(2 * expectedEdges);
+        weights.reserve(expectedEdges);
+        size_t start = 0; // first index of the current crease
+        for (size_t crease = 0; crease < lengths.size() && start < vi.size(); ++crease) {
+            const int n = lengths[crease];
+            for (int k = 0; k + 1 < n && start + k + 1 < vi.size(); ++k) {
+                const size_t w = weightPerEdge ? weights.size() : crease;
+                result.push_back(vi[start + k]);
+                result.push_back(vi[start + k + 1]);
+                weights.push_back(w < vf.size() ? vf[w] : (vf.empty() ? 0.0f : vf.back()));
             }
-            ++i; // don't connect last point with first of next edge
+            start += n > 0 ? size_t(n) : 0; // don't connect last point with first of next crease
         }
         mGeometry.set(rdlAttrSubdCreaseIndices, result);
         mGeometry.set(rdlAttrSubdCreaseSharpnesses, weights);
@@ -352,8 +375,8 @@ HdMoonray_Mesh::primvarAttributeOverride(const std::string& name, const pxr::VtV
 void
 HdMoonray_Mesh::syncCryptomatteUserData(HdMoonray_RenderDelegate& renderDelegate)
 {
-    // adds additional UserData to support Cryptomatte render outputs
-    if (!renderDelegate.options().getDisableRender()) return;
+    // adds additional UserData to support Cryptomatte render outputs, whenever a deep id attribute
+    // is configured (scene variable deep_id_attribute_names)
     std::string idName = renderDelegate.options().getDeepIdAttrName();
     if (idName.empty()) return;
 

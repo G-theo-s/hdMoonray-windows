@@ -471,8 +471,8 @@ inline void MoonrayObject::setData<pxr::VtValue>(const std::string& name, const 
         setData(name, value.UncheckedGet<pxr::VtIntArray>(), role);
     } else if (value.IsHolding<int>()) {
         setData(name, value.UncheckedGet<int>(), role);
-    } else if (value.IsHolding<long>()) {
-        setData(name, int(value.UncheckedGet<long>()), role);
+    } else if (value.IsHolding<int64_t>()) {
+        setData(name, int(value.UncheckedGet<int64_t>()), role);
     } else if (value.IsHolding<pxr::VtBoolArray>()) {
         setData(name, value.UncheckedGet<pxr::VtBoolArray>(), role);
     } else {

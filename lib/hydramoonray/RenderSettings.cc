@@ -6,6 +6,12 @@
 #include "ValueConverter.h"
 #include "Utils.h"
 
+#include <tbb/global_control.h>
+#include <tbb/task_arena.h>
+
+#include <algorithm>
+#include <thread>
+
 // If adding or changing the descriptors, the file
 // ../houdini/soho/parameters/HdMoonrayRendererPlugin_Viewport.ds must be updated to match
 
@@ -50,9 +56,11 @@ RenderSettings::addDescriptors(HdRenderSettingDescriptorList& descriptorList) co
         { "Show Render Settings",     Tokens->showRenderSettings,  VtValue(getEnv("HDMOONRAY_SHOW_RENDER_SETTINGS", false)) },
         { "Show Render Passes",       Tokens->showRenderPasses,    VtValue(getEnv("HDMOONRAY_SHOW_RENDER_PASSES", false)) },
         { "Rdla output",              Tokens->rdlOutput,           VtValue(getEnv("HDMOONRAY_RDLA_OUTPUT","")) },
-        { "DoubleSided",              Tokens->doubleSided,         VtValue(getEnv("HDMOONRAY_DOUBLESIDED", false)) },
+        // documented default: on (geometry is double-sided unless primvars:moonray:side_type says
+        // otherwise)
+        { "DoubleSided",              Tokens->doubleSided,         VtValue(getEnv("HDMOONRAY_DOUBLESIDED", true)) },
         { "Maximum Mesh Resolution",  Tokens->maxMeshResolution,   VtValue(getEnv("HDMOONRAY_MAX_MESH_RESOLUTION", 0.0f)) },
-        { "Decode Normals",           Tokens->decodeNormals,       VtValue(getEnv("HDMOONRAY_DOUBLESIDED", false)) },
+        { "Decode Normals",           Tokens->decodeNormals,       VtValue(getEnv("HDMOONRAY_DECODE_NORMALS", false)) },
         { "Enable Motion Blur",       Tokens->enableMotionBlur,    VtValue(getEnv("HDMOONRAY_ENABLE_MOTION_BLUR", true)) },
         { "Prune Willow",             Tokens->pruneWillow,         VtValue(getEnv("HDMOONRAY_PRUNE_WILLOW", false)) },
         { "Prune FurDeform",          Tokens->pruneFurDeform,      VtValue(getEnv("HDMOONRAY_PRUNE_FURDEFORM", false)) },
@@ -189,18 +197,28 @@ RenderSettings::staticDisableRender(HdRenderSettingsMap const& settings)
     return false;
 }
 
-/*static*/ uint32_t 
+/*static*/ uint32_t
 RenderSettings::staticThreads(HdRenderSettingsMap const& settings)
 {
-    auto it = settings.find(pxr::TfToken("threads"));
-    if (it != settings.end()) {
-            return it->second.Get<int>();
+    // the RenderSettings prim's attribute arrives under its full or its namespace-stripped name
+    for (const char* key : {"threads", "sceneVariable:threads", "moonray:sceneVariable:threads"}) {
+        auto it = settings.find(pxr::TfToken(key));
+        if (it == settings.end()) continue;
+        const VtValue& value = it->second;
+        if (value.IsHolding<int>()) return uint32_t(std::max(0, value.UncheckedGet<int>()));
+        if (value.IsHolding<int64_t>()) return uint32_t(std::max<int64_t>(0, value.UncheckedGet<int64_t>()));
+        if (value.IsHolding<unsigned int>()) return value.UncheckedGet<unsigned int>();
     }
     const char* v = std::getenv("HDMOONRAY_THREADS");
     if (v) {
         return int(strtol(v,0,0));
     }
-    return 0;
+    // unset: follow the host's thread limit (husk --threads, houdini -j) instead of every core;
+    // 0 (= all cores) when the host does not limit TBB
+    const size_t host = std::min<size_t>(
+        tbb::global_control::active_value(tbb::global_control::max_allowed_parallelism),
+        size_t(tbb::this_task_arena::max_concurrency()));
+    return host > 0 && host < std::thread::hardware_concurrency() ? uint32_t(host) : 0;
 }
 
 } // namespace hdMoonray

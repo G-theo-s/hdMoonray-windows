@@ -14,6 +14,10 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 
 include(OMR_Platform)
 
+# OFF builds only the in-process pieces (hydramoonray, hd_moonray_debug, adapters): no Arras client,
+# sessions, hats tests or command line tools (and no Boost.Python / ArrasCore / McrtDataio needed).
+option(HDMOONRAY_BUILD_ARRAS "Build the Arras (out-of-process) delegate, sessions, tests and tools" ON)
+
 # ================================================
 # Find dependencies
 # ================================================
@@ -56,17 +60,16 @@ find_package(OpenImageIO REQUIRED)
 # so we need to pull the in explicitly
 find_package(TBB REQUIRED)
 
-if (NOT DEFINED BOOST_PYTHON_COMPONENT_NAME)
-    # may need to be, e.g. python36, python39
-    set(BOOST_PYTHON_COMPONENT_NAME python)
-endif()
+# Boost headers only: no target here links Boost.Python
+find_package(Boost REQUIRED)
 
 set(BUILD_SHARED_LIBS ON)
-find_package(Boost REQUIRED COMPONENTS "${BOOST_PYTHON_COMPONENT_NAME}")
 
 if("${PROJECT_NAME}" STREQUAL "${CMAKE_PROJECT_NAME}")
-    find_package(ArrasCore REQUIRED)
-    find_package(McrtDataio REQUIRED)
+    if (HDMOONRAY_BUILD_ARRAS)
+        find_package(ArrasCore REQUIRED)
+        find_package(McrtDataio REQUIRED)
+    endif()
     find_package(Moonshine REQUIRED)
     find_package(Moonray REQUIRED)
     find_package(SceneRdl2 REQUIRED)
@@ -94,7 +97,7 @@ endif()
 
 # Create include/${PACKAGE_NAME} link in the build directory for generated headers.
 file(MAKE_DIRECTORY ${PROJECT_BINARY_DIR}/include)
-file(CREATE_LINK ../lib ${PROJECT_BINARY_DIR}/include/${PACKAGE_NAME} SYMBOLIC)
+omr_create_dir_link(../lib ${PROJECT_BINARY_DIR}/include/${PACKAGE_NAME})
 
 include(${PROJECT_NAME}CompileDefinitions)
 include(${PROJECT_NAME}CompileFeatures)
@@ -107,9 +110,11 @@ include(SConscriptStub)
 # ================================================
 add_subdirectory(lib)
 add_subdirectory(plugin)
-add_subdirectory(cmd)
-add_subdirectory(sessions)
-add_subdirectory(hats)
+if (HDMOONRAY_BUILD_ARRAS)
+    add_subdirectory(cmd)
+    add_subdirectory(sessions)
+    add_subdirectory(hats)
+endif()
 
 # ================================================
 # Install

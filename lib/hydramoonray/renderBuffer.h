@@ -59,6 +59,10 @@ private:
 
     PixelData mPixelData;
     pxr::HdFormat mFormat = pxr::HdFormatInvalid;
+    // format Hydra allocated the buffer with; clients (husk) keep reading in this format, so data
+    // Moonray produces with fewer channels (e.g. an lpe color3f var) is expanded to it in Resolve()
+    pxr::HdFormat mAllocatedFormat = pxr::HdFormatInvalid;
+    std::vector<float> mExpanded;
 
     HdMoonray_RenderDelegate* mRenderDelegate = nullptr;
     HdMoonray_RenderVar mRenderVar;

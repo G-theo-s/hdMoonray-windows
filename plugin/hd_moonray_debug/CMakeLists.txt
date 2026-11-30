@@ -52,6 +52,19 @@ HdMoonray_cxx_compile_options(${component})
 HdMoonray_link_options(${component})
 
 # Configure plugInfo.json file
+# MoonraySceneIndexPlugin (in hydramoonray) is declared by hd_moonray's plugInfo for both renderers;
+# a type may only be declared once, so this plugin declares it only when hd_moonray is not built.
+if (HDMOONRAY_BUILD_ARRAS)
+    set(SCENE_INDEX_PLUGIN_TYPE "")
+else()
+    set(SCENE_INDEX_PLUGIN_TYPE ",
+                    \"MoonraySceneIndexPlugin\" : {
+                        \"bases\": [\"HdSceneIndexPlugin\"],
+                        \"loadWithRenderer\": [ \"Moonray (debug)\" ],
+                        \"priority\": 0,
+                        \"displayName\": \"Scene Indexes for Moonray\"
+                    }")
+endif()
 set(plugInfoTemplate ${CMAKE_CURRENT_SOURCE_DIR}/plugInfo.json.in)
 set(plugInfoFile ${CMAKE_CURRENT_BINARY_DIR}/plugInfo.json)
 set(LIBRARY_PATH ../../${component}${CMAKE_SHARED_LIBRARY_SUFFIX})
@@ -74,7 +87,7 @@ install(TARGETS ${component}
         DESTINATION plugin
         NAMELINK_SKIP
     RUNTIME
-        DESTINATION ${CMAKE_INSTALL_BINDIR}
+        DESTINATION plugin  # Windows: the plugin DLL sits where plugInfo.json's LibraryPath points
     ARCHIVE
         DESTINATION ${CMAKE_INSTALL_LIBDIR}
     PUBLIC_HEADER

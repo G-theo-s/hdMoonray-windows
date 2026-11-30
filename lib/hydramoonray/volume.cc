@@ -109,7 +109,10 @@ HdMoonray_OpenVdbAsset::Sync(HdSceneDelegate *sceneDelegate,
     if (*dirtyBits & DirtyParams) {
         VtValue v;
         v = sceneDelegate->Get(id, HdFieldTokens->filePath);
-        mFilePath = v.Get<SdfAssetPath>().GetResolvedPath();
+        // an asset that does not resolve (missing file) keeps its authored path, so the volume
+        // reports the missing .vdb when it loads instead of silently losing its model
+        const SdfAssetPath asset = v.Get<SdfAssetPath>();
+        mFilePath = asset.GetResolvedPath().empty() ? asset.GetAssetPath() : asset.GetResolvedPath();
         v = sceneDelegate->Get(id, HdMoonrayTokens->fieldName);
         mName = v.Get<TfToken>();
         v = sceneDelegate->GetLightParamValue(id, HdMoonrayTokens->fieldIndex);

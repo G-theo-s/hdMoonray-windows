@@ -23,6 +23,8 @@ target_sources(${component}
         MoonrayLightFilterAdapter.cc
         dataSourceLightFilter.cc
         dataSourceMeshLight.cc
+        # USD < 26.05 on Windows does not export UsdImagingDataSourceMaterial (Houdini 21): a private copy
+        compat/usdImagingDataSourceMaterial2505.cpp
         ${DwaSpecificSources}
 )
 
@@ -74,7 +76,7 @@ install(TARGETS ${component}
         DESTINATION plugin
         NAMELINK_SKIP
     RUNTIME
-        DESTINATION ${CMAKE_INSTALL_BINDIR}
+        DESTINATION plugin  # Windows: the plugin DLL sits where plugInfo.json's LibraryPath points
     ARCHIVE
         DESTINATION ${CMAKE_INSTALL_LIBDIR}
     PUBLIC_HEADER

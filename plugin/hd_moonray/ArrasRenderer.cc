@@ -141,6 +141,11 @@ ArrasRenderer::connect(bool resetFailureCount)
         });
     mCurrentDenoiseMode = mSettings.getDenoiseMode();
     mFbReceiver->setBeautyDenoiseMode(mCurrentDenoiseMode);
+    // the new receiver starts on its default engine (OptiX): re-apply the chosen one, which applySettings()
+    // will not resend since mCurrentDenoiseEngine already matches the settings
+    mCurrentDenoiseEngine = mSettings.getDenoiseEngine();
+    mFbReceiver->setDenoiseEngine(mCurrentDenoiseEngine);
+    mLastDenoiseError.clear();
 
     mProgress = -1;
     mFirstMessageSent = false;
@@ -320,7 +325,14 @@ ArrasRenderer::resolve(MoonrayOutput output, PixelData& pd, bool forceUpdate)
     pd.filmActivity = n;
 
     if (output.isBeauty()) {
-        mFbReceiver->getBeautyMTSafe(pd.vec, pd.mWidth, pd.mHeight);
+        if (!mFbReceiver->getBeautyMTSafe(pd.vec, pd.mWidth, pd.mHeight)) {
+            // denoising failed: the receiver already fell back to the noisy beauty; say why, once
+            const std::string& err = mFbReceiver->getErrorMsg();
+            if (!err.empty() && err != mLastDenoiseError) {
+                mLastDenoiseError = err;
+                Logger::error("Moonray denoiser: ", err);
+            }
+        }
         pd.mChannels = 4;
     } else {
         unsigned n = mFbReceiver->getRenderOutputMTSafe(output.objectName(), pd.vec, pd.mWidth, pd.mHeight);

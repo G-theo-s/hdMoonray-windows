@@ -9,7 +9,7 @@
                         ],
                         "displayName": "Moonray (debug)",
                         "priority": 99
-                    }
+                    }@SCENE_INDEX_PLUGIN_TYPE@
                 }
             },
             "Name": "hd_moonray_debug",

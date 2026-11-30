@@ -39,12 +39,16 @@ TF_REGISTRY_FUNCTION_WITH_TAG(HdSceneIndexPlugin, MoonraySceneIndexPlugin)
             HdPrimTypeTokens->capsule, toMesh,
             HdPrimTypeTokens->plane, toMesh);
 
-    HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
-        "Moonray",
-        _tokens->sceneIndexPluginName,
-        inputArgs,
-        insertionPhase,
-        HdSceneIndexPluginRegistry::InsertionOrderAtStart);
+    // both delegates: the Arras one ("Moonray") and the in-process one ("Moonray (debug)", see
+    // plugin/hd_moonray_debug/plugInfo.json) - without it the debug delegate drops implicit surfaces
+    for (const char* rendererDisplayName : {"Moonray", "Moonray (debug)"}) {
+        HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
+            rendererDisplayName,
+            _tokens->sceneIndexPluginName,
+            inputArgs,
+            insertionPhase,
+            HdSceneIndexPluginRegistry::InsertionOrderAtStart);
+    }
 }
 
 HdSceneIndexBaseRefPtr

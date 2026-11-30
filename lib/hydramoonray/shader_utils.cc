@@ -1,6 +1,9 @@
 // Copyright 2023-2026 DreamWorks Animation LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#include <map>
+#include <set>
+#include <pxr/base/tf/stringUtils.h>
 #include "shader_utils.h"
 #include "renderDelegate.h"
 #include "ValueConverter.h"
@@ -49,6 +52,57 @@ getObjectAttributeValue(
     return MoonrayObject();
 }
 
+// Houdini authors a ramp's interpolation as basis tokens ("hermite", "linear", ...) on the
+// "<ramp>_interpolations" input: one token per knot (MoonRay's Houdini shader translator), or a
+// single token for the whole ramp (Houdini's default translator). Moonray ramps take one
+// interpolation per knot (IntVector, same length as "<ramp>_positions").
+bool
+isRampInterpolations(const std::string& attrName)
+{
+    static const std::string suffix("interpolations");
+    return attrName.size() >= suffix.size() &&
+           attrName.compare(attrName.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+int
+rampInterpolation(const std::string& basis)
+{
+    // Moonray: None 0 | Linear 1 | Exponential Up 2 | Exponential Down 3 | Smooth 4 |
+    //          Catmull Rom 5 | Monotone Cubic 6
+    if (basis == "constant") return 0;
+    if (basis == "linear") return 1;
+    if (basis == "catmull-rom" || basis == "catmullrom") return 5;
+    if (basis == "monotonecubic") return 6;
+    return 4; // hermite, bezier, bspline -> smooth
+}
+
+VtIntArray
+rampInterpolations(const VtTokenArray& bases)
+{
+    VtIntArray interps(bases.size());
+    for (size_t i = 0; i < bases.size(); ++i) {
+        interps[i] = rampInterpolation(bases[i].GetString());
+    }
+    return interps;
+}
+
+VtIntArray
+rampInterpolations(const TfToken& basis, const std::map<TfToken, VtValue>& parameters,
+                   const std::string& attrName)
+{
+    const int interp = rampInterpolation(basis.GetString());
+
+    std::string positionsName = attrName.substr(0, attrName.size() - std::string("interpolations").size()) +
+                                "positions";
+    size_t knots = 0;
+    auto pos = parameters.find(TfToken(positionsName));
+    if (pos != parameters.end()) {
+        if (pos->second.IsHolding<VtFloatArray>()) knots = pos->second.UncheckedGet<VtFloatArray>().size();
+        else if (pos->second.IsHolding<VtDoubleArray>()) knots = pos->second.UncheckedGet<VtDoubleArray>().size();
+    }
+    return VtIntArray(knots, interp);
+}
+
 // construct a Moonray shader SceneObject from a HdMaterialNode, and set its parameters
 MoonrayObject
 makeMoonrayShader(
@@ -69,6 +123,16 @@ makeMoonrayShader(
                     if ((*attrIt).type() == MoonrayAttribute::Type::TYPE_SCENE_OBJECT) {
                         MoonrayObject obj = getObjectAttributeValue(*attrIt, valIt->second, renderDelegate, sceneDelegate);
                         (*attrIt).set(obj);
+                    } else if (valIt->second.IsHolding<TfToken>() && isRampInterpolations(attrName)) {
+                        const VtIntArray interps = rampInterpolations(valIt->second.UncheckedGet<TfToken>(),
+                                                                      node.parameters, attrName);
+                        if (interps.empty()) {
+                            (*attrIt).setToDefault(); // positions not authored: keep the default ramp
+                        } else {
+                            (*attrIt).set(VtValue(interps));
+                        }
+                    } else if (valIt->second.IsHolding<VtTokenArray>() && isRampInterpolations(attrName)) {
+                        (*attrIt).set(VtValue(rampInterpolations(valIt->second.UncheckedGet<VtTokenArray>())));
                     } else {
                         (*attrIt).set(valIt->second);
                     }
@@ -94,6 +158,155 @@ getNodeWithChannelName(const std::string& nodePath,
 
 }
 
+namespace {
+
+// ---------------------------------------------------------------------------------------------
+// MaterialX ("mtlx" render context) -> Moonray network rewrite.
+// Moonray has no MaterialX surface shader; materialx_shaders provides the MaterialX pattern nodes
+// (ND_* under their MaterialX names, passed through unchanged). Translated here:
+//   ND_standard_surface_surfaceshader -> DwaBaseMaterial (parameters renamed, lobes switched on)
+//   ND_image_*                        -> ImageMap (sRGB 'auto' for colour, raw for data)
+//   ND_normalmap*  (in <- ND_image_*) -> ImageNormalMap reading that image's file
+//   ND_displacement_float             -> NormalDisplacement
+// Parameter renames apply to both values and incoming connections.
+// ---------------------------------------------------------------------------------------------
+using ParamMap = std::map<TfToken, VtValue>;
+
+const std::map<std::string, std::string>&
+standardSurfaceToDwaBase()
+{
+    static const std::map<std::string, std::string> m = {
+        {"base_color", "albedo"},           {"metalness", "metallic"},
+        {"specular_roughness", "roughness"}, {"specular", "specular"},
+        {"specular_IOR", "refractive_index"}, {"coat", "clearcoat"},
+        {"coat_roughness", "clearcoat_roughness"}, {"coat_IOR", "clearcoat_refractive_index"},
+        {"transmission", "transmission"},   {"transmission_color", "transmission_color"},
+        {"emission_color", "emission"},     {"normal", "input_normal"}};
+    return m;
+}
+
+bool
+isImageNode(const TfToken& id)
+{
+    return TfStringStartsWith(id.GetString(), "ND_image_");
+}
+
+float
+floatParam(const ParamMap& params, const char* name, float fallback)
+{
+    auto it = params.find(TfToken(name));
+    if (it == params.end()) return fallback;
+    if (it->second.IsHolding<float>()) return it->second.UncheckedGet<float>();
+    if (it->second.IsHolding<double>()) return float(it->second.UncheckedGet<double>());
+    return fallback;
+}
+
+bool
+isConnected(const HdMaterialNetwork& net, const SdfPath& node, const char* input)
+{
+    for (const HdMaterialRelationship& rel : net.relationships) {
+        if (rel.outputId == node && rel.outputName == input) return true;
+    }
+    return false;
+}
+
+HdMaterialNetwork
+translateMtlxNetwork(const HdMaterialNetwork& in)
+{
+    bool hasMtlx = false;
+    for (const HdMaterialNode& n : in.nodes) {
+        if (TfStringStartsWith(n.identifier.GetString(), "ND_")) { hasMtlx = true; break; }
+    }
+    if (!hasMtlx) return in;
+
+    HdMaterialNetwork out;
+    out.primvars = in.primvars;
+    std::map<SdfPath, const std::map<std::string, std::string>*> renames; // translated surface nodes
+    std::set<std::pair<SdfPath, TfToken>> dropped;                     // connections to remove
+
+    for (const HdMaterialNode& n : in.nodes) {
+        HdMaterialNode t = n;
+        const std::string& id = n.identifier.GetString();
+        if (id == "ND_standard_surface_surfaceshader") {
+            t.identifier = TfToken("DwaBaseMaterial");
+            t.parameters.clear();
+            const auto& m = standardSurfaceToDwaBase();
+            for (const auto& p : n.parameters) {
+                auto r = m.find(p.first.GetString());
+                if (r != m.end()) t.parameters[TfToken(r->second)] = p.second;
+            }
+            // base weight: fold into a constant base colour (a connected colour assumes base = 1)
+            const float base = floatParam(n.parameters, "base", 1.0f);
+            auto bc = n.parameters.find(TfToken("base_color"));
+            if (base != 1.0f && bc != n.parameters.end() && bc->second.IsHolding<GfVec3f>()) {
+                t.parameters[TfToken("albedo")] = VtValue(bc->second.UncheckedGet<GfVec3f>() * base);
+            }
+            // lobes that DwaBaseMaterial keeps off unless asked
+            const float emission = floatParam(n.parameters, "emission", 0.0f);
+            const bool emissive = emission > 0.0f || isConnected(in, n.path, "emission");
+            t.parameters[TfToken("show_emission")] = VtValue(emissive);
+            auto ec = n.parameters.find(TfToken("emission_color"));
+            if (emissive && emission != 1.0f && ec != n.parameters.end() && ec->second.IsHolding<GfVec3f>()) {
+                t.parameters[TfToken("emission")] = VtValue(ec->second.UncheckedGet<GfVec3f>() * emission);
+            }
+            const float coat = floatParam(n.parameters, "coat", 0.0f);
+            t.parameters[TfToken("show_clearcoat")] = VtValue(coat > 0.0f || isConnected(in, n.path, "coat"));
+            auto op = n.parameters.find(TfToken("opacity"));
+            if (op != n.parameters.end() && op->second.IsHolding<GfVec3f>()) {
+                const GfVec3f o = op->second.UncheckedGet<GfVec3f>();
+                t.parameters[TfToken("presence")] = VtValue((o[0] + o[1] + o[2]) / 3.0f);
+            }
+            renames[n.path] = &m;
+        } else if (isImageNode(n.identifier)) {
+            t.identifier = TfToken("ImageMap");
+            t.parameters.clear();
+            auto f = n.parameters.find(TfToken("file"));
+            if (f != n.parameters.end()) t.parameters[TfToken("texture")] = f->second;
+            const bool colour = TfStringEndsWith(id, "_color3") || TfStringEndsWith(id, "_color4");
+            t.parameters[TfToken("gamma")] = VtValue(colour ? 2 : 0); // auto (sRGB 8-bit) : off
+        } else if (TfStringStartsWith(id, "ND_normalmap")) {
+            t.identifier = TfToken("ImageNormalMap");
+            t.parameters.clear();
+            for (const HdMaterialRelationship& rel : in.relationships) {
+                if (rel.outputId != n.path || rel.outputName != "in") continue;
+                for (const HdMaterialNode& src : in.nodes) {
+                    if (src.path != rel.inputId || !isImageNode(src.identifier)) continue;
+                    auto f = src.parameters.find(TfToken("file"));
+                    if (f != src.parameters.end()) {
+                        t.parameters[TfToken("tangent_space_normal_texture")] = f->second;
+                    }
+                }
+                dropped.insert({n.path, rel.outputName});
+            }
+        } else if (id == "ND_displacement_float") {
+            t.identifier = TfToken("NormalDisplacement");
+            t.parameters.clear();
+            auto d = n.parameters.find(TfToken("displacement"));
+            if (d != n.parameters.end()) t.parameters[TfToken("height")] = d->second;
+            t.parameters[TfToken("height_multiplier")] = VtValue(floatParam(n.parameters, "scale", 1.0f));
+            t.parameters[TfToken("zero_value")] = VtValue(0.0f);
+            static const std::map<std::string, std::string> dispMap = {{"displacement", "height"}};
+            renames[n.path] = &dispMap;
+        }
+        out.nodes.push_back(t);
+    }
+
+    for (const HdMaterialRelationship& rel : in.relationships) {
+        if (dropped.count({rel.outputId, rel.outputName})) continue;
+        HdMaterialRelationship r = rel;
+        auto it = renames.find(rel.outputId);
+        if (it != renames.end()) {
+            auto m = it->second->find(rel.outputName.GetString());
+            if (m == it->second->end()) continue; // input with no Moonray equivalent
+            r.outputName = TfToken(m->second);
+        }
+        out.relationships.push_back(r);
+    }
+    return out;
+}
+
+} // namespace
+
 namespace hdMoonray {
 
     void dumpMaterialNetworkMap(const HdMaterialNetworkMap& networkmap);
@@ -109,12 +322,18 @@ getTerminalInternal(const SdfPath& id,
         return MoonrayObject();
     }
     const HdMaterialNetworkMap& networkmap = resource.UncheckedGet<HdMaterialNetworkMap>();
+    // HDMOONRAY_DUMP_MATERIALS=1 prints every material network hdMoonray receives (lookdev debugging)
+    static const bool dumpMaterials = std::getenv("HDMOONRAY_DUMP_MATERIALS") != nullptr;
+    if (dumpMaterials) {
+        std::cout << "hdMoonray material " << id << " terminal '" << terminalName << "'" << std::endl;
+        dumpMaterialNetworkMap(networkmap);
+    }
     auto iter = networkmap.map.find(TfToken(terminalName));
     if (iter == networkmap.map.end()) {
         return MoonrayObject();
     }
 
-    const HdMaterialNetwork & network = iter->second;
+    const HdMaterialNetwork network = translateMtlxNetwork(iter->second);
 
     MoonrayObject last;
     for (const HdMaterialNode& node : network.nodes) {
@@ -126,6 +345,10 @@ getTerminalInternal(const SdfPath& id,
                                  sceneDelegate,
                                  node,
                                  node.path.MakeAbsolutePath(id));
+        if (dumpMaterials) {
+            std::cout << "  created " << node.identifier << " " << node.path.MakeAbsolutePath(id)
+                      << (next.isValid() ? " ok" : " FAILED") << std::endl;
+        }
         if (next.isValid()) last = next; // HDM-368 : don't give up on error
     }
 
@@ -187,7 +410,7 @@ getNodeByConnection(const SdfPath& id,
     const HdMaterialNetworkMap& networkmap = hdMatVal.UncheckedGet<HdMaterialNetworkMap>();
     SdfPath inputId;
     for (auto const& iter : networkmap.map) {
-        const HdMaterialNetwork & network = iter.second;
+        const HdMaterialNetwork network = translateMtlxNetwork(iter.second);
         for (const HdMaterialRelationship& rel : network.relationships) {
             if (rel.outputName == paramName){
                 inputId = rel.inputId;
