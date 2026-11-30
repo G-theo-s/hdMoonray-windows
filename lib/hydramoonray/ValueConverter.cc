@@ -233,7 +233,8 @@ ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, 
             const pxr::SdfAssetPath& assetPath = val.UncheckedGet<pxr::SdfAssetPath>();
             // Moonray only samples tiled + MIP-mapped textures: plain images go through the .tx cache
             const std::string& resolved = assetPath.GetResolvedPath();
-            _set(sceneObj, attribute, TextureCache::renderablePath(resolved.empty() ? assetPath.GetAssetPath() : resolved));
+            const std::string& path = resolved.empty() ? assetPath.GetAssetPath() : resolved;
+            _set(sceneObj, attribute, TextureCache::renderablePath(path));
             return;
         }
         if (attribute->isFilename() && val.IsHolding<std::string>()) {

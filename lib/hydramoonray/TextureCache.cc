@@ -172,7 +172,7 @@ TextureCache::cacheDirectory()
     }
 #if defined(_WIN32)
     if (const char* local = std::getenv("LOCALAPPDATA")) {
-        return (fs::path(local) / "moonray_win" / "txcache").string();
+        return (fs::path(local) / "hdmoonray" / "txcache").string();
     }
 #endif
     if (const char* home = std::getenv("HOME")) {

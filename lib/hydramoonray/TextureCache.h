@@ -18,7 +18,7 @@ public:
     // tiled + MIP-mapped, else the cached .tx (converted on first use). Thread-safe.
     static std::string renderablePath(const std::string& path);
 
-    // Cache directory: $HDMOONRAY_TX_CACHE, else %LOCALAPPDATA%/moonray_win/txcache (Windows) or
+    // Cache directory: $HDMOONRAY_TX_CACHE, else %LOCALAPPDATA%/hdmoonray/txcache (Windows) or
     // $HOME/.cache/hdmoonray/txcache.
     static std::string cacheDirectory();
 };

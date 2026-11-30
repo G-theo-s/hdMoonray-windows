@@ -332,7 +332,8 @@ HdMoonray_Instancer::makeInstanceGeometry(const SdfPath& prototypeId,
         HdMoonray_Instancer* parent = (HdMoonray_Instancer*)sceneDelegate->GetRenderIndex().GetInstancer(parentId);
         // we have to add a suffix to the RDL names to make them unique
         // portable: the name must not depend on the compiler's std::hash (StringHash.h)
-        size_t protoHash = scene_rdl2::util::portableStringHash(renderDelegate.scene().getSimplePath(prototypeId).GetString());
+        const std::string protoPath = renderDelegate.scene().getSimplePath(prototypeId).GetString();
+        size_t protoHash = scene_rdl2::util::portableStringHash(protoPath);
         const std::string suffix = protoSuffix + "_" + std::to_string(protoHash);
         parent->makeInstanceGeometry(GetId(), suffix, instancer, hdGeometry, level+1, count * childCount);
     }
