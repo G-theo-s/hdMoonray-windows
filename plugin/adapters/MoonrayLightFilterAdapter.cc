@@ -9,8 +9,13 @@
 #include <pxr/usdImaging/usdImaging/indexProxy.h>
 #include <pxr/usdImaging/usdImaging/dataSourceMaterial.h>
 #if defined(_WIN32) && PXR_VERSION < 2605
-// USD < 26.05 does not export UsdImagingDataSourceMaterial on Windows (Houdini 21): private copy
+// USD < 26.05 does not export UsdImagingDataSourceMaterial on Windows: a private copy of the host's
+// version (Houdini 21: USD 25.05, Maya 2027: USD 25.11)
+#if PXR_VERSION < 2511
 #include "compat/usdImagingDataSourceMaterial2505.h"
+#else
+#include "compat/usdImagingDataSourceMaterial2511.h"
+#endif
 #define MOONRAY_DATA_SOURCE_MATERIAL HdMoonrayUsdImagingDataSourceMaterial
 #else
 #define MOONRAY_DATA_SOURCE_MATERIAL UsdImagingDataSourceMaterial

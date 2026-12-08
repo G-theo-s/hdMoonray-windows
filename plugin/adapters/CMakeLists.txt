@@ -23,8 +23,10 @@ target_sources(${component}
         MoonrayLightFilterAdapter.cc
         dataSourceLightFilter.cc
         dataSourceMeshLight.cc
-        # USD < 26.05 on Windows does not export UsdImagingDataSourceMaterial (Houdini 21): a private copy
+        # USD < 26.05 on Windows does not export UsdImagingDataSourceMaterial: private copies, each compiled
+        # only for the USD versions it matches (Houdini 21: 25.05, Maya 2027: 25.11)
         compat/usdImagingDataSourceMaterial2505.cpp
+        compat/usdImagingDataSourceMaterial2511.cpp
         ${DwaSpecificSources}
 )
 
