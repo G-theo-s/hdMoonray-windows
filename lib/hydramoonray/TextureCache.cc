@@ -200,7 +200,7 @@ TextureCache::renderablePath(const std::string& path)
         // convert every existing tile 1001-1100; return the cached pattern if any tile needed it
         const std::string pre = path.substr(0, udim);
         const std::string post = path.substr(udim + kUdim.size());
-        if (!isImageExtension(fs::path(post))) return path;
+        if (!isImageExtension(fs::path(pre + "1001" + post))) return path;
         std::vector<int> tiles;
         std::string ids;
         for (int tile = 1001; tile <= 1100; ++tile) {
