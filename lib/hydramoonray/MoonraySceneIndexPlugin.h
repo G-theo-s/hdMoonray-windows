@@ -3,6 +3,7 @@
 
 #pragma once
 #include <pxr/pxr.h>
+#include <pxr/imaging/hd/renderIndex.h>
 #include <pxr/imaging/hd/sceneIndexPlugin.h>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -22,5 +23,11 @@ protected:
         const HdContainerDataSourceHandle &inputArgs) override
     { return _AppendSceneIndex(inputScene, inputArgs); }
 };
+
+/// Marks prims dirty through the scene index the plugin added for this render index. HdChangeTracker ignores
+/// prims that come from a scene index. Returns false if there is none: the prims come from a scene delegate.
+/// Must not be called while the render index is syncing.
+bool MoonrayMarkPrimsDirty(const HdRenderIndex& renderIndex,
+                           const HdSceneIndexObserver::DirtiedPrimEntries& entries);
 
 PXR_NAMESPACE_CLOSE_SCOPE

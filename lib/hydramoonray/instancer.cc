@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "instancer.h"
+#include "TextureCache.h"
 #include "renderDelegate.h"
 #include "ValueConverter.h"
 #include "HdmLog.h"
@@ -424,6 +425,7 @@ HdMoonray_Instancer::makeInstanceLights(const SdfPath& prototypeId,
         }
         instances[i].beginUpdate();
         instances[i].copyFrom(prototype);
+        TextureCache::copyWaiting(prototype.sceneObject(), instances[i].sceneObject());
         instances[i].set("node_xform", xforms[i]);
         applyPrimvarOverrides(instances[i], indices[i]);
         instances[i].endUpdate();

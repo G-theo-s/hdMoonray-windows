@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <atomic>
+#include <map>
 #include <mutex>
 #include <string>
 #include <set>
@@ -83,6 +85,11 @@ public:
     // Unassigned geometry is not rendered
     void assign(const MoonrayObject& obj, const MoonrayAssignment& assignment);
     void assign(const MoonrayObject& obj, const std::string& partName, const MoonrayAssignment& assignment);
+
+    // Apply an assignment whose sets were filled in by updateAssignmentFromCategories() for the given categories.
+    // refreshLightLinks() then keeps those sets up to date.
+    void assign(const MoonrayObject& obj, const std::string& partName, const MoonrayAssignment& assignment,
+                const pxr::VtArray<pxr::TfToken>& categories);
     void addUnassigned(const MoonrayObject& obj);
 
     // Categories are used to specify which lights and light filters affect which geometry
@@ -96,6 +103,19 @@ public:
     // light sets, shadow sets and filter sets, based on the contents of the categories that have been set by the above functions.
     void updateAssignmentFromCategories(MoonrayAssignment&,
                                         const pxr::VtArray<pxr::TfToken>& categories);
+
+    // Put a light filter in place of another in every list of filters, at the next refreshLightLinks(): an object
+    // cannot change class, so a filter that does becomes a new object. Can be called during a sync.
+    void replaceLightFilter(const MoonrayObject& filter, const MoonrayObject& replacement);
+
+    // Update the sets of geometry that was assigned before the contents of the categories last changed, for example
+    // because a light was added. Hydra does not sync geometry when that happens. Must not be called during a sync.
+    void refreshLightLinks();
+
+    // Give the scene the textures that were converted for it (see TextureCache), waiting for them or not.
+    // Returns false if some are still being converted: geometry whose material has no texture yet then
+    // renders with the default material. Must not be called during a sync.
+    bool updateTextures(bool wait);
 
     // used to track if a default light is needed
     void addLight();
@@ -127,17 +147,36 @@ private:
     void addCategoryContents(const pxr::TfToken& category, CategoryType type, std::set<MoonrayObject>& contents);
     void removeCategoryContents(const pxr::TfToken& category, CategoryType type, std::set<MoonrayObject>& contents);
     void createDefaultLightIfNeeded();
+    void updateReplacedLightFilters();
+    void useStandInMaterials();
+    void removeStandInMaterials();
 
     HdMoonray_RenderDelegate& mRenderDelegate;
     std::unique_ptr<Renderer> mRenderer;
 
     // CategoryType -> category -> set of objects in that category
     std::map<pxr::TfToken, std::set<MoonrayObject>> mCategoryContents[numCategories];
+    // Incremented whenever the contents of a category or the need for a default light changes
+    std::atomic<unsigned> mCategoriesVersion{0};
+
+    // The assignments made from categories, by geometry and part name
+    struct LinkedAssignment {
+        MoonrayAssignment assignment;
+        pxr::VtArray<pxr::TfToken> categories;
+        unsigned version; // value of mCategoriesVersion it is up to date with
+    };
+    std::map<std::pair<MoonrayObject, std::string>, LinkedAssignment> mLinkedAssignments;
+    unsigned mLinkedVersion = 0; // value of mCategoriesVersion at the last refreshLightLinks()
+
+    std::map<scene_rdl2::rdl2::SceneObject*, scene_rdl2::rdl2::SceneObject*> mReplacedLightFilters;
+
+    // Materials and displacements replaced by useStandInMaterials(), by geometry and part name
+    std::map<std::pair<MoonrayObject, std::string>, scene_rdl2::rdl2::LayerAssignment> mStandIns;
     
      // Cache of automatically created sets
-    std::map<size_t, scene_rdl2::rdl2::LightSet*> mLightSets;
-    std::map<size_t, scene_rdl2::rdl2::ShadowSet*> mShadowSets;
-    std::map<size_t, scene_rdl2::rdl2::LightFilterSet*> mLightFilterSets;
+    std::map<std::set<MoonrayObject>, scene_rdl2::rdl2::LightSet*> mLightSets;
+    std::map<std::set<MoonrayObject>, scene_rdl2::rdl2::ShadowSet*> mShadowSets;
+    std::map<std::set<MoonrayObject>, scene_rdl2::rdl2::LightFilterSet*> mLightFilterSets;
 
     MoonrayObject mPrimaryCamera;
     MoonrayObject mAllGeometry;

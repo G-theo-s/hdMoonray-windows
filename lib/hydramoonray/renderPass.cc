@@ -4,6 +4,7 @@
 #include "renderPass.h"
 #include "renderBuffer.h"
 #include "renderDelegate.h"
+#include "TextureCache.h"
 
 #include "camera.h"
 #include "tokens.h"
@@ -13,10 +14,28 @@
 
 #include <iostream>
 #include <chrono>
+#include <cstdlib>
 
 using namespace pxr;
 namespace hdMoonray
 {
+
+namespace {
+
+// A viewport can show the scene while its textures are still being converted. Every other host gets a
+// complete first image.
+bool
+rendersWhileConvertingTextures(const HdMoonray_RenderDelegate& renderDelegate)
+{
+    static const bool requested = [] {
+        const char* v = std::getenv("HDMOONRAY_BACKGROUND_TX");
+        return v && std::string(v) == "1";
+    }();
+    static const TfToken houdiniInteractive("houdini:interactive");
+    return requested || !renderDelegate.GetRenderSetting(houdiniInteractive).IsEmpty();
+}
+
+}
 
 HdMoonray_RenderPass::~HdMoonray_RenderPass()
 {
@@ -27,6 +46,11 @@ HdMoonray_RenderPass::IsConverged() const
 {
     if (mProductRenderComplete) {
         return true;
+    }
+
+    if (TextureCache::progress(mRenderDelegate.sceneContext()).total) {
+        mDeferIsConverged = false;
+        return false;
     }
 
     // This oddness is to work around a Hydra bug that has been reported to pixar.
@@ -172,13 +196,16 @@ HdMoonray_RenderPass::execFromRenderPassState(const HdRenderPassStateSharedPtr& 
         buffer->bind(aovBinding, camera);      
     }
 
+    static std::string prevRdlaOutput;
+    const std::string& rdlOutput(mRenderDelegate.options().getRdlOutput());
+    const bool writesRdl = rdlOutput != prevRdlaOutput && !rdlOutput.empty();
+    mRenderDelegate.scene().updateTextures(writesRdl || !rendersWhileConvertingTextures(mRenderDelegate));
+
     if (mRenderDelegate.renderer().isUpdateActive()) {      
         mDeferIsConverged = false;
     }
     mRenderDelegate.renderer().endUpdate();
 
-    static std::string prevRdlaOutput;
-    const std::string& rdlOutput(mRenderDelegate.options().getRdlOutput());
     if (rdlOutput != prevRdlaOutput) {
         prevRdlaOutput = rdlOutput;
         if (not rdlOutput.empty()) {
@@ -250,6 +277,8 @@ HdMoonray_RenderPass::renderProduct(const HdRenderSettings::RenderProduct& produ
         renderVars[i].setAov(product, renderVar, &mRenderDelegate);
         ++i;
     }
+
+    mRenderDelegate.scene().updateTextures(true);
 
     // execute render   
     if (mRenderDelegate.options().getGenerateOnly()) {

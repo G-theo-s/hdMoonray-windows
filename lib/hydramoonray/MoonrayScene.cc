@@ -4,6 +4,7 @@
 #include "MoonrayScene.h"
 #include "Renderer.h"
 #include "renderDelegate.h"
+#include "TextureCache.h"
 #include "hydra2_utils.h"
 #include "tokens.h"
 
@@ -19,7 +20,9 @@
 #include <scene_rdl2/scene/rdl2/LightSet.h>
 #include <scene_rdl2/scene/rdl2/RenderOutput.h>
 #include <scene_rdl2/scene/rdl2/Map.h>
+#include <scene_rdl2/scene/rdl2/Displacement.h>
 #include <scene_rdl2/scene/rdl2/Material.h>
+#include <scene_rdl2/scene/rdl2/ShadowReceiverSet.h>
 #include <scene_rdl2/scene/rdl2/ShadowSet.h>
 #include <scene_rdl2/scene/rdl2/VolumeShader.h>
 
@@ -57,6 +60,16 @@ namespace {
             hash += repeatableStringHash(obj.objectName());
         return hash;
     }
+
+    // The name of a new set. Sets with different objects can have the same hash.
+    std::string setName(const rdl2::SceneContext& context, const char* prefix, unsigned hash)
+    {
+        char name[20]; // LightFilterSet names lose their last digit; scenes refer to them as they are
+        snprintf(name, sizeof(name), "%s%06X", prefix, hash);
+        std::string unique(name);
+        for (int i = 1; context.sceneObjectExists(unique); ++i) unique = std::string(name) + '_' + std::to_string(i);
+        return unique;
+    }
 }
 
 namespace hdMoonray {
@@ -70,6 +83,7 @@ MoonrayScene::MoonrayScene(HdMoonray_RenderDelegate& renderDelegate,
 
 MoonrayScene::~MoonrayScene() 
 {
+    TextureCache::cancelAll(sceneContext());
 }
 
 // read only access to the scene context
@@ -128,7 +142,7 @@ MoonrayScene::get(const SdfPath& id, const std::string& suffix)
     const SdfPath simplePath = getSimplePath(id);
     std::string rdlName = simplePath.GetString() + suffix;
     try {
-        return acquireSceneContext().getSceneObject(rdlName);
+        return mRenderer->getSceneContext().getSceneObject(rdlName);
     } catch (const std::exception& e) {
         // caller can print a more informative error message
         return nullptr;
@@ -166,9 +180,191 @@ MoonrayScene::assign(const MoonrayObject& obj, const std::string& partName,
         mAllGeometry.sceneObjectAs<rdl2::GeometrySet>()->add(obj.sceneObjectAs<rdl2::Geometry>());
         mAllGeometry.endUpdate();
     }
+    mStandIns.erase({obj, partName});
     mDefaultLayer.beginUpdate();
     mDefaultLayer.assign(obj, partName, assignment);
     mDefaultLayer.endUpdate();
+}
+
+void
+MoonrayScene::assign(const MoonrayObject& obj, const std::string& partName,
+                     const MoonrayAssignment& assignment,
+                     const VtArray<TfToken>& categories)
+{
+    assign(obj, partName, assignment);
+    std::lock_guard<std::mutex> guard(mLayerMutex);
+    mLinkedAssignments[{obj, partName}] = {assignment, categories, mCategoriesVersion};
+}
+
+void
+MoonrayScene::replaceLightFilter(const MoonrayObject& filter, const MoonrayObject& replacement)
+{
+    std::lock_guard<std::mutex> lock(mCategoriesMutex);
+    mReplacedLightFilters[filter.sceneObject()] = replacement.sceneObject();
+}
+
+void
+MoonrayScene::updateReplacedLightFilters()
+{
+    if (mReplacedLightFilters.empty()) return;
+
+    static const std::string lightFilters("light_filters");
+    rdl2::SceneContext& context = acquireSceneContext();
+    for (auto it = context.beginSceneObject(); it != context.endSceneObject(); ++it) {
+        rdl2::SceneObject* object = it->second;
+        if (!object->getSceneClass().hasAttribute(lightFilters)) continue;
+        rdl2::SceneObjectVector filters = object->get<rdl2::SceneObjectVector>(lightFilters);
+        bool changed = false;
+        for (rdl2::SceneObject*& filter : filters) {
+            const auto replaced = mReplacedLightFilters.find(filter);
+            if (replaced == mReplacedLightFilters.end()) continue;
+            filter = replaced->second;
+            changed = true;
+        }
+        if (changed) {
+            rdl2::SceneObject::UpdateGuard guard(object);
+            object->set<rdl2::SceneObjectVector>(lightFilters, filters);
+        }
+    }
+    mReplacedLightFilters.clear();
+}
+
+void
+MoonrayScene::refreshLightLinks()
+{
+    updateReplacedLightFilters();
+
+    const unsigned version = mCategoriesVersion;
+    if (version == mLinkedVersion) return;
+    mLinkedVersion = version;
+
+    for (auto& entry : mLinkedAssignments) {
+        if (entry.second.version == version) continue;
+        entry.second.version = version;
+        MoonrayAssignment& current = entry.second.assignment;
+        MoonrayAssignment updated = current;
+        updateAssignmentFromCategories(updated, entry.second.categories);
+        if (updated.lightSet.sceneObject() != current.lightSet.sceneObject() ||
+            updated.shadowSet.sceneObject() != current.shadowSet.sceneObject() ||
+            updated.lightFilterSet.sceneObject() != current.lightFilterSet.sceneObject()) {
+            beginUpdate();
+            assign(entry.first.first, entry.first.second, updated);
+            current = updated;
+        }
+    }
+}
+
+bool
+MoonrayScene::updateTextures(bool wait)
+{
+    const TextureCache::Progress textures = TextureCache::progress(sceneContext());
+    if (!textures.total) {
+        // what they waited for may have been replaced by a file that is ready
+        if (!mStandIns.empty()) {
+            beginUpdate();
+            removeStandInMaterials();
+        }
+        return true;
+    }
+    if (textures.ready < textures.total && !wait) {
+        if (mRenderer->isUpdateActive()) useStandInMaterials();
+        return false;
+    }
+    beginUpdate();
+    TextureCache::assign(sceneContext());
+    removeStandInMaterials();
+    return true;
+}
+
+namespace {
+
+rdl2::LayerAssignment
+layerAssignment(const rdl2::Layer& layer, int32_t id)
+{
+    rdl2::LayerAssignment assignment;
+    assignment.mMaterial = const_cast<rdl2::Material*>(layer.lookupMaterial(id));
+    assignment.mLightSet = const_cast<rdl2::LightSet*>(layer.lookupLightSet(id));
+    assignment.mDisplacement = const_cast<rdl2::Displacement*>(layer.lookupDisplacement(id));
+    assignment.mVolumeShader = const_cast<rdl2::VolumeShader*>(layer.lookupVolumeShader(id));
+    assignment.mLightFilterSet = const_cast<rdl2::LightFilterSet*>(layer.lookupLightFilterSet(id));
+    assignment.mShadowSet = const_cast<rdl2::ShadowSet*>(layer.lookupShadowSet(id));
+    assignment.mShadowReceiverSet = const_cast<rdl2::ShadowReceiverSet*>(layer.lookupShadowReceiverSet(id));
+    return assignment;
+}
+
+// Finds which shaders use one of the given objects, directly or through their bindings
+class ShadersUsing
+{
+public:
+    explicit ShadersUsing(std::set<const rdl2::SceneObject*> objects) : mObjects(std::move(objects)) {}
+
+    bool operator()(const rdl2::SceneObject* shader)
+    {
+        if (!shader) return false;
+        const auto known = mKnown.emplace(shader, mObjects.count(shader) != 0);
+        if (!known.second || known.first->second) return known.first->second;
+        const rdl2::SceneClass& sceneClass = shader->getSceneClass();
+        for (auto it = sceneClass.beginAttributes(); it != sceneClass.endAttributes(); ++it) {
+            const rdl2::SceneObject* input = (*it)->isBindable() ? shader->getBinding(**it) : nullptr;
+            if (!input && (*it)->getType() == rdl2::TYPE_SCENE_OBJECT) {
+                input = shader->get(rdl2::AttributeKey<rdl2::SceneObject*>(**it));
+            }
+            if ((*this)(input)) return mKnown[shader] = true;
+        }
+        return false;
+    }
+
+private:
+    std::set<const rdl2::SceneObject*> mObjects;
+    std::map<const rdl2::SceneObject*, bool> mKnown;
+};
+
+}
+
+void
+MoonrayScene::useStandInMaterials()
+{
+    ShadersUsing waits(TextureCache::objectsWithoutFile(sceneContext()));
+    rdl2::Material* standIn = defaultMaterial().sceneObjectAs<rdl2::Material>();
+    rdl2::Layer* layer = mDefaultLayer.sceneObjectAs<rdl2::Layer>();
+    if (!layer) return;
+    rdl2::SceneObject::UpdateGuard guard(layer);
+    for (int32_t id = 0; id < layer->getAssignmentCount(); ++id) {
+        rdl2::LayerAssignment assignment = layerAssignment(*layer, id);
+        const bool material = waits(assignment.mMaterial);
+        const bool displacement = waits(assignment.mDisplacement);
+        if (!material && !displacement) continue;
+        const auto part = layer->lookupGeomAndPart(id);
+        rdl2::Geometry* geometry = const_cast<rdl2::Geometry*>(part.first);
+        rdl2::LayerAssignment& original = mStandIns.emplace(
+            std::make_pair(MoonrayObject(geometry), part.second), assignment).first->second;
+        if (material) {
+            original.mMaterial = assignment.mMaterial;
+            assignment.mMaterial = standIn;
+        }
+        if (displacement) {
+            original.mDisplacement = assignment.mDisplacement;
+            assignment.mDisplacement = nullptr;
+        }
+        layer->assign(geometry, part.second, assignment);
+    }
+}
+
+void
+MoonrayScene::removeStandInMaterials()
+{
+    if (mStandIns.empty()) return;
+    rdl2::Layer* layer = mDefaultLayer.sceneObjectAs<rdl2::Layer>();
+    rdl2::SceneObject::UpdateGuard guard(layer);
+    for (const auto& entry : mStandIns) {
+        rdl2::Geometry* geometry = entry.first.first.sceneObjectAs<rdl2::Geometry>();
+        // the light sets may have changed since
+        rdl2::LayerAssignment assignment = layerAssignment(*layer, layer->getAssignmentId(geometry, entry.first.second));
+        assignment.mMaterial = entry.second.mMaterial;
+        assignment.mDisplacement = entry.second.mDisplacement;
+        layer->assign(geometry, entry.first.second, assignment);
+    }
+    mStandIns.clear();
 }
 
 void
@@ -186,7 +382,7 @@ MoonrayScene::setCategory(const MoonrayObject& obj,
                           const TfToken& category)
 {
     std::lock_guard<std::mutex> lock(mCategoriesMutex);
-    mCategoryContents[type][category].emplace(obj);
+    if (mCategoryContents[type][category].emplace(obj).second) ++mCategoriesVersion;
 }
 
 void
@@ -195,7 +391,7 @@ MoonrayScene::releaseCategory(const MoonrayObject& obj,
                               const TfToken& category)
 {
     std::lock_guard<std::mutex> lock(mCategoriesMutex);
-    mCategoryContents[type][category].erase(obj);
+    if (mCategoryContents[type][category].erase(obj)) ++mCategoriesVersion;
 }
 
 void
@@ -259,13 +455,14 @@ MoonrayScene::createDefaultLightIfNeeded()
         if (mDefaultLight.isNull()) {
             rdl2::SceneContext& wsc = acquireSceneContext();
             rdl2::Light* defaultLight = wsc.createSceneObject("EnvLight", "/DEFAULT/defaultLight")->asA<rdl2::Light>();
-            mDefaultLight = MoonrayObject(defaultLight);
-            setCategory(mDefaultLight, LightCategory, pxr::TfToken());
-            setCategory(mDefaultLight, ShadowCategory, pxr::TfToken());
-            mDefaultLight.beginUpdate();
-            mDefaultLight.set("max_shadow_distance", 100.0f);
-            mDefaultLight.endUpdate();
-           
+            MoonrayObject light(defaultLight);
+            setCategory(light, LightCategory, pxr::TfToken());
+            setCategory(light, ShadowCategory, pxr::TfToken());
+            light.beginUpdate();
+            light.set("max_shadow_distance", 100.0f);
+            light.endUpdate();
+            // last: other threads take a valid mDefaultLight to be in the categories
+            mDefaultLight = light;
         }
     }
 }
@@ -294,7 +491,7 @@ MoonrayScene::removeLight()
             mDefaultLight.endUpdate();
         } else {
             // this will cause updateAssignmentFromCategories to create mDefaultLight:
-            mRenderDelegate.markAllRprimsDirty(pxr::HdChangeTracker::DirtyCategories);
+            ++mCategoriesVersion;
         }
     }
 }
@@ -420,12 +617,11 @@ MoonrayScene::getLightSet(const std::set<MoonrayObject>& lights)
     if (lights.empty()) {
         return emptyLightSet(); // null light set causes crash (MOONRAY-4854)
     } else {
-        unsigned h = hashObjectSet(lights);
         std::lock_guard<std::mutex> lock(mCacheMutex);
-        rdl2::LightSet*& set = mLightSets[h];
+        rdl2::LightSet*& set = mLightSets[lights];
         if (not set) {
-            char name[20]; snprintf(name, 20, "LightSet%06X", h);
             rdl2::SceneContext& wsc = acquireSceneContext();
+            const std::string name = setName(wsc, "LightSet", hashObjectSet(lights));
             set = wsc.createSceneObject("LightSet", name)->asA<rdl2::LightSet>();
             set->beginUpdate();
             for (auto& i : lights)
@@ -443,12 +639,11 @@ MoonrayScene::getLightFilterSet(const std::set<MoonrayObject>& filters)
     if (filters.empty()) {
         return emptyLightFilterSet(); // null light filter set can be equivalent "all filters", not what we want
     } else {
-        unsigned h = hashObjectSet(filters);
         std::lock_guard<std::mutex> lock(mCacheMutex);
-        rdl2::LightFilterSet*& set = mLightFilterSets[h];
+        rdl2::LightFilterSet*& set = mLightFilterSets[filters];
         if (not set) {
-            char name[20]; snprintf(name, 20, "LightFilterSet%06X", h);
             rdl2::SceneContext& wsc = acquireSceneContext();
+            const std::string name = setName(wsc, "LightFilterSet", hashObjectSet(filters));
             set = wsc.createSceneObject("LightFilterSet", name)->asA<rdl2::LightFilterSet>();
             set->beginUpdate();
             for (auto& i : filters)
@@ -466,12 +661,11 @@ MoonrayScene::getShadowSet(const std::set<MoonrayObject>& lights)
     if (lights.empty()) {
         return MoonrayObject(); // null shadow set in assignment is equivalent to an empty shadow set
     } else {
-        unsigned h = hashObjectSet(lights);
         std::lock_guard<std::mutex> lock(mCacheMutex);
-        rdl2::ShadowSet*& set = mShadowSets[h];
+        rdl2::ShadowSet*& set = mShadowSets[lights];
         if (not set) {
-            char name[20]; snprintf(name, 20, "ShadowSet%06X", h);
             rdl2::SceneContext& wsc = acquireSceneContext();
+            const std::string name = setName(wsc, "ShadowSet", hashObjectSet(lights));
             set = wsc.createSceneObject("ShadowSet", name)->asA<rdl2::ShadowSet>();
             set->beginUpdate();
             for (auto& i : lights)

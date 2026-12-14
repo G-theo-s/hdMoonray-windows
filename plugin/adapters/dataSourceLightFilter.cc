@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "dataSourceLightFilter.h"
+#include <pxr/imaging/hd/lightSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/usdImaging/usdImaging/dataSourceAttribute.h>
 #include <pxr/usdImaging/usdImaging/dataSourceRelationship.h>
@@ -99,6 +100,8 @@ MoonrayDataSourceLightFilterPrim::Invalidate(
         if (propertyName.GetString().find(moonrayToken.GetString() + ":") == 0) {
             TfToken name(propertyName.GetString().substr(moonrayToken.GetString().size() + 1));
             locators.insert(procLocator.Append(name));
+            // the only locator that Hydra turns into HdLight::DirtyParams for a light filter
+            locators.insert(HdLightSchema::GetDefaultLocator());
         }
     }
 

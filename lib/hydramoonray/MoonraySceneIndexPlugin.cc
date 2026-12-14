@@ -11,6 +11,67 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
+namespace {
+
+TF_DECLARE_REF_PTRS(_InvalidatingSceneIndex);
+
+// Passes its input through, and lets the render delegate mark prims dirty
+class _InvalidatingSceneIndex : public HdSingleInputFilteringSceneIndexBase
+{
+public:
+    static _InvalidatingSceneIndexRefPtr New(const HdSceneIndexBaseRefPtr& input)
+    { return TfCreateRefPtr(new _InvalidatingSceneIndex(input)); }
+
+    HdSceneIndexPrim GetPrim(const SdfPath& path) const override
+    { return _GetInputSceneIndex()->GetPrim(path); }
+    SdfPathVector GetChildPrimPaths(const SdfPath& path) const override
+    { return _GetInputSceneIndex()->GetChildPrimPaths(path); }
+
+    void MarkDirty(const HdSceneIndexObserver::DirtiedPrimEntries& entries)
+    { _SendPrimsDirtied(entries); }
+
+protected:
+    void _PrimsAdded(const HdSceneIndexBase&, const HdSceneIndexObserver::AddedPrimEntries& entries) override
+    { _SendPrimsAdded(entries); }
+    void _PrimsRemoved(const HdSceneIndexBase&, const HdSceneIndexObserver::RemovedPrimEntries& entries) override
+    { _SendPrimsRemoved(entries); }
+    void _PrimsDirtied(const HdSceneIndexBase&, const HdSceneIndexObserver::DirtiedPrimEntries& entries) override
+    { _SendPrimsDirtied(entries); }
+
+private:
+    explicit _InvalidatingSceneIndex(const HdSceneIndexBaseRefPtr& input)
+        : HdSingleInputFilteringSceneIndexBase(input) {}
+};
+
+_InvalidatingSceneIndexRefPtr
+_FindInvalidatingSceneIndex(const HdSceneIndexBaseRefPtr& sceneIndex)
+{
+    if (auto found = TfDynamic_cast<_InvalidatingSceneIndexRefPtr>(sceneIndex)) return found;
+    std::vector<HdSceneIndexBaseRefPtr> inputs;
+    if (const auto* encapsulating = dynamic_cast<const HdEncapsulatingSceneIndexBase*>(get_pointer(sceneIndex))) {
+        inputs = encapsulating->GetEncapsulatedScenes();
+    }
+    if (const auto filtering = TfDynamic_cast<HdFilteringSceneIndexBaseRefPtr>(sceneIndex)) {
+        for (const auto& input : filtering->GetInputScenes()) inputs.push_back(input);
+    }
+    for (const auto& input : inputs) {
+        if (auto found = _FindInvalidatingSceneIndex(input)) return found;
+    }
+    return nullptr;
+}
+
+}
+
+bool
+MoonrayMarkPrimsDirty(const HdRenderIndex& renderIndex,
+                      const HdSceneIndexObserver::DirtiedPrimEntries& entries)
+{
+    const auto sceneIndex = _FindInvalidatingSceneIndex(renderIndex.GetTerminalSceneIndex());
+    if (!sceneIndex) return false;
+    sceneIndex->MarkDirty(entries);
+    return true;
+}
+
 TF_DEFINE_PRIVATE_TOKENS(
     _tokens,
     ((sceneIndexPluginName, "MoonraySceneIndexPlugin"))
@@ -56,10 +117,11 @@ MoonraySceneIndexPlugin::_AppendSceneIndex(
     const HdSceneIndexBaseRefPtr &inputScene,
     const HdContainerDataSourceHandle &inputArgs)
 {
-    return HdDependencyForwardingSceneIndex::New(
-            HdsiLightLinkingSceneIndex::New(
+    return _InvalidatingSceneIndex::New(
+            HdDependencyForwardingSceneIndex::New(
+                HdsiLightLinkingSceneIndex::New(
                     HdsiImplicitSurfaceSceneIndex::New(inputScene, inputArgs),
-                HdContainerDataSourceHandle()));
+                    HdContainerDataSourceHandle())));
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

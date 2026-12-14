@@ -333,6 +333,11 @@ HdMoonray_Light::syncParams(const SdfPath& id,
             continue;
         }
 
+        // UsdLux normalizes by the light's area in scene units
+        if (attrName == "apply_scene_scale") {
+            (*attrIt).set(false);
+            continue;
+        }
 
         // Find the equivalent Lux attribute
         static const std::map<std::string,TfToken> map = {
@@ -523,7 +528,6 @@ HdMoonray_Light::Sync(HdSceneDelegate *sceneDelegate,
         // us using an internal cache.
         // Value is either "" or "<id>.collection:lightLink" though this will allow others.
         // Currently Finalize() is called when value changes, but this may be a bug.
-        bool categoriesChanged = false;
         TfToken t;
         VtValue v = sceneDelegate->GetLightParamValue(id, HdTokens->lightLink);
         if (v.IsHolding<TfToken>()) {
@@ -537,7 +541,6 @@ HdMoonray_Light::Sync(HdSceneDelegate *sceneDelegate,
             }
             renderDelegate.scene().setCategory(mMoonrayLight.sceneObject(), LightCategory, t);
             mLightLinkCategory = t;
-            categoriesChanged = true;
         }
         // "shadowLink" is much the same
         t = TfToken();
@@ -551,14 +554,6 @@ HdMoonray_Light::Sync(HdSceneDelegate *sceneDelegate,
             }
             renderDelegate.scene().setCategory(mMoonrayLight.sceneObject(), ShadowCategory, t);
             mShadowLinkCategory = t;
-            categoriesChanged = true;
-        }
-        // Need to call Sync() on all geometry to get categories copied into LightSets
-        if (categoriesChanged) {
-            // in 0.22.5, DirtyCategories seems to be ignored. We can force a sync using
-            // DirtyMaterialId even though it isn't strict;y right...
-            sceneDelegate->GetRenderIndex().GetChangeTracker().MarkAllRprimsDirty(
-                HdChangeTracker::DirtyCategories | HdChangeTracker::DirtyMaterialId);
         }
     }
 

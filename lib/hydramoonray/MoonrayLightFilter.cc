@@ -10,6 +10,7 @@
 #include "shader_utils.h"
 #include "tokens.h"
 
+#include <pxr/imaging/hd/light.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/usd/usdLux/tokens.h>
@@ -45,7 +46,7 @@ namespace hdMoonray {
 HdDirtyBits
 MoonrayLightFilter::GetInitialDirtyBitsMask() const
 {
-    return HdChangeTracker::DirtyParams;
+    return HdLight::AllDirty;
 }
 
 void
@@ -209,7 +210,9 @@ MoonrayLightFilter::getOrCreateFilter(const PrimAccess& access,
         return MoonrayObject();
     }
 
+    MoonrayObject replaced;
     if (mLightFilter.isValid() && mLightFilter.className() != classToken.GetString()) {
+        replaced = mLightFilter;
         makeLightFilterInert(mLightFilter, renderDelegate);
         renderDelegate.scene().releaseCategory(mLightFilter, FilterCategory, mLightFilterCategory);
         mLightFilter = MoonrayObject();
@@ -220,7 +223,7 @@ MoonrayLightFilter::getOrCreateFilter(const PrimAccess& access,
     if (mLightFilter.isNull()) {
         mLightFilter = renderDelegate.scene().createObject(classToken.GetString(), access.id());
         mLightFilterCategory = HdMoonrayTokens->categoryUnset; // empty token means "applies to all geometry"
-        
+        if (replaced.isValid()) renderDelegate.scene().replaceLightFilter(replaced, mLightFilter);
     }
     return mLightFilter;
 }
@@ -241,7 +244,7 @@ MoonrayLightFilter::Sync(HdSceneDelegate *sceneDelegate,
         return;
     }
 
-    if ((*dirtyBits) & HdChangeTracker::DirtyParams) {
+    if ((*dirtyBits) & (HdLight::DirtyParams | HdLight::DirtyTransform)) {
         UpdateGuard guard(renderDelegate, mLightFilter);
         syncParams(access, renderDelegate);
     }

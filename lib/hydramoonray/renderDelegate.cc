@@ -16,9 +16,12 @@
 #include "Renderer.h"
 #include "renderPass.h"
 #include "renderSettingsPrim.h"
+#include "TextureCache.h"
 #include "volume.h"
 #include "tokens.h"
+#include "MoonraySceneIndexPlugin.h"
 
+#include <pxr/imaging/hd/dirtyBitsTranslator.h>
 #include <pxr/imaging/hd/extComputation.h>
 #include <pxr/base/gf/vec2f.h>
 
@@ -26,6 +29,60 @@
 #include <cstdlib>
 
 using namespace pxr;
+
+namespace {
+
+// HdRenderIndex::IsSyncAllInProgress() is not in every USD version we support
+template <typename RenderIndex>
+auto isSyncing(const RenderIndex& renderIndex, int) -> decltype(renderIndex.IsSyncAllInProgress())
+{
+    return renderIndex.IsSyncAllInProgress();
+}
+
+template <typename RenderIndex>
+bool isSyncing(const RenderIndex&, long)
+{
+    return false;
+}
+
+// translate is the HdDirtyBitsTranslator function for the type of prim
+template <typename Translate, typename Fallback>
+void
+markDirty(HdRenderIndex& renderIndex, const SdfPathVector& ids, HdDirtyBits bits, Translate translate, Fallback fallback)
+{
+    if (const HdSceneIndexBaseRefPtr sceneIndex = renderIndex.GetTerminalSceneIndex()) {
+        // the scene index must not change during a sync
+        if (isSyncing(renderIndex, 0)) return;
+        HdSceneIndexObserver::DirtiedPrimEntries entries;
+        entries.reserve(ids.size());
+        for (const SdfPath& id : ids) {
+            HdDataSourceLocatorSet locators;
+            translate(sceneIndex->GetPrim(id).primType, bits, &locators);
+            if (!locators.IsEmpty()) entries.emplace_back(id, locators);
+        }
+        if (MoonrayMarkPrimsDirty(renderIndex, entries)) return;
+    }
+    for (const SdfPath& id : ids) fallback(id);
+}
+
+void
+markRprimsDirty(HdRenderIndex& renderIndex, const SdfPathVector& ids, HdDirtyBits bits)
+{
+    markDirty(renderIndex, ids, bits, HdDirtyBitsTranslator::RprimDirtyBitsToLocatorSet,
+              [&](const SdfPath& id) { renderIndex.GetChangeTracker().MarkRprimDirty(id, bits); });
+}
+
+template <typename Prims>
+SdfPathVector
+idsOf(const Prims& prims)
+{
+    SdfPathVector ids;
+    ids.reserve(prims.size());
+    for (const auto* prim : prims) ids.push_back(prim->GetId());
+    return ids;
+}
+
+}
 
 namespace hdMoonray {
 
@@ -64,7 +121,9 @@ HdMoonray_RenderDelegate::~HdMoonray_RenderDelegate()
 
 void
 HdMoonray_RenderDelegate::CommitResources(HdChangeTracker *tracker) 
-{}
+{
+    mScene.refreshLightLinks();
+}
 
 HdCommandDescriptors HdMoonray_RenderDelegate::GetCommandDescriptors() const
 {
@@ -156,6 +215,14 @@ VtDictionary
 HdMoonray_RenderDelegate::GetRenderStats() const
 {
     VtDictionary stats;
+    if (mScene.renderer()) {
+        const TextureCache::Progress textures = TextureCache::progress(mScene.sceneContext());
+        if (textures.total) {
+            static const TfToken annotation("renderProgressAnnotation");
+            stats[annotation] = "Converting textures: " + std::to_string(textures.ready) + " of " + std::to_string(textures.total);
+            return stats;
+        }
+    }
     if (mScene.renderer() && !mScene.renderer()->isFrameComplete()) {
         auto progress = mScene.renderer()->getProgress();
         // This is the only value usdview reads, you have to turn on "View/Heads-Up Display/GPU Stats" to see it
@@ -415,27 +482,26 @@ HdMoonray_RenderDelegate::setRenderTags(HdRenderIndex* index, const TfTokenVecto
 void HdMoonray_RenderDelegate::markAllLightsDirty(HdDirtyBits bits)
 {
     if (!mRenderIndex) return;
-    for (auto& p : mLights)
-        mRenderIndex->GetChangeTracker().MarkSprimDirty(p->GetId(), bits);
+    markDirty(*mRenderIndex, idsOf(mLights), bits, HdDirtyBitsTranslator::SprimDirtyBitsToLocatorSet,
+              [&](const SdfPath& id) { mRenderIndex->GetChangeTracker().MarkSprimDirty(id, bits); });
 }
 
 void HdMoonray_RenderDelegate::markAllProceduralsDirty(HdDirtyBits bits)
 {
     if (!mRenderIndex) return;
-    for (auto& p : mProcedurals)
-        mRenderIndex->GetChangeTracker().MarkRprimDirty(p->GetId(), bits);
+    markRprimsDirty(*mRenderIndex, idsOf(mProcedurals), bits);
 }
 
 void HdMoonray_RenderDelegate::markAllVolumesDirty(HdDirtyBits bits)
 {
     if (!mRenderIndex) return;
-    for (auto& p : mVolumes)
-        mRenderIndex->GetChangeTracker().MarkRprimDirty(p->GetId(), bits);
+    markRprimsDirty(*mRenderIndex, idsOf(mVolumes), bits);
 }
 
 void HdMoonray_RenderDelegate::markAllRprimsDirty(HdDirtyBits bits)
 {
-    if (mRenderIndex) mRenderIndex->GetChangeTracker().MarkAllRprimsDirty(bits);
+    if (!mRenderIndex) return;
+    markRprimsDirty(*mRenderIndex, mRenderIndex->GetRprimIds(), bits);
 }
 
 }

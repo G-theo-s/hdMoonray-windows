@@ -215,21 +215,22 @@ HdMoonray_GeometryBase::assign(HdSceneDelegate* sceneDelegate,
                                        isVolume());
 
             // add the assignment to the Layer table
-            renderDelegate.scene().assign(mGeometry, assignment);
+            renderDelegate.scene().assign(mGeometry, std::string(), assignment, categories);
 
             // repeat for all parts in the part list
             for (size_t i = 0; i < partList.size(); ++i) {
                 // when instanced. light linking for parts can only be inherited from the instancer
                 if (instancerId.IsEmpty()) {
                     // not instanced : there could be light linking on the GeomSubset
-                    renderDelegate.scene().updateAssignmentFromCategories(assignment, sceneDelegate->GetCategories(partPaths[i]));
+                    categories = sceneDelegate->GetCategories(partPaths[i]);
+                    renderDelegate.scene().updateAssignmentFromCategories(assignment, categories);
                 }
                 HdMoonray_Material::assign(assignment, 
                                            partMaterials[i], 
                                            renderDelegate, 
                                            sceneDelegate, 
                                            isVolume());
-                renderDelegate.scene().assign(mGeometry, partList[i], assignment);
+                renderDelegate.scene().assign(mGeometry, partList[i], assignment, categories);
             }
 
         } else {
